@@ -37,10 +37,15 @@ frozen at the first load after 9 AM Eastern, or from ESPN's closing line if the 
 `/api/pull` can be opened by hand at any time. It never changes a line that is already locked or a result
 that is already recorded.
 
+## Deploying
+
+The Vercel project is connected to this repository. A push to `main` deploys to production. Any other branch
+gets a preview deployment, which keeps its own copy of the data and never touches the live brackets.
+
 ## Fixing something by hand
 
-Edit `api/_lib/overrides.js` and redeploy. It can set a game's line, set a result, move a kickoff, or drop a
-name from the leaderboard. Examples are in the file.
+Edit `api/_lib/overrides.js`, commit and push. It can set a game's line, set a result, move a kickoff, or drop
+a name from the leaderboard. Examples are in the file.
 
 ## Running it locally
 
