@@ -1,0 +1,14 @@
+{
+  "name": "cfb-spread-pickem",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CFB Spread Pick'em: College Football Playoff bracket challenge, scored against the spread",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node scripts/simulate.mjs"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.8.2"
+  }
+}
