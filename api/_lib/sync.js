@@ -1,8 +1,10 @@
-// Keeps the stored game state current: freezes each line on the morning of its game and records results.
+// Keeps the stored game state current: freezes each game's odds on the morning it is played and records
+// results.
 //
-// What is stored (games.json) is only what must never change afterwards: the locked line and the final
-// result of each game. Everything else (current lines before the lock, live scores) is read from ESPN
-// and passed through without being saved.
+// What is stored (games.json) is only what must never change afterwards: the locked line (spread,
+// moneylines and the win chances worked out from them) and the final result of each game. Everything
+// else (current odds before the lock, live scores) is read from ESPN and passed through without being
+// saved.
 //
 // sync() is safe to call at any time and any number of times. The scheduled pull calls it on game-day
 // mornings; every page load calls it too, so a pull that never fires is caught up by the next visitor.
@@ -11,7 +13,7 @@ import { GAMES, GAME_POOL, TEAM_BY_ESPN_ID, easternDateKey, lineLockTime } from 
 import { OVERRIDES } from './overrides.js';
 import { fetchClosingOdds, fetchScoreboard } from './espn.js';
 import { runtime } from './runtime.js';
-import { gameValues } from './scoring.js';
+import { gameOdds, givenChance, lineChance } from './scoring.js';
 import { ConflictError, readJson, writeJson } from './store.js';
 
 const STATE_FILE = 'games';
@@ -123,19 +125,65 @@ function findEvent(game, events, espnId) {
 const sameTeams = (event, teams) =>
     event.teams.every(t => t.key && teams.includes(t.key)) && event.teams[0].key !== event.teams[1].key;
 
-// ESPN odds -> the line we store, checked against the two teams actually playing
+// ESPN odds -> the line we store, checked against the two teams actually playing:
+// { favorite, spread, moneyline, chance, chanceFrom, provider, details }.
+// favorite and spread are the point spread (null/0 for a pick'em, null/null when none is posted);
+// moneyline and chance are keyed by team; chance is each team's win chance in percent.
 function toLine(odds, teams) {
     if (!odds) return null;
     const favorite = odds.favoriteEspnId ? TEAM_BY_ESPN_ID[odds.favoriteEspnId] || null : null;
     if (odds.favoriteEspnId && !teams.includes(favorite)) return null;
-    if (odds.spread !== 0 && !favorite) return null;
-    return {
-        favorite: odds.spread === 0 ? null : favorite,
-        spread: odds.spread,
-        provider: odds.provider || null,
-        details: odds.details || null
-    };
+    if (odds.spread > 0 && !favorite) return null;
+
+    let moneyline = null;
+    if (odds.moneylines) {
+        const prices = Object.fromEntries(Object.entries(odds.moneylines)
+            .map(([espnId, price]) => [TEAM_BY_ESPN_ID[espnId], price]));
+        if (teams.every(team => Number.isFinite(prices[team]))) {
+            moneyline = { [teams[0]]: prices[teams[0]], [teams[1]]: prices[teams[1]] };
+        }
+    }
+
+    const line = { favorite: odds.spread > 0 ? favorite : null, spread: odds.spread ?? null, moneyline };
+    const chances = lineChance(teams, line);
+    if (!chances) return null;
+    return { ...line, ...chances, provider: odds.provider || null, details: odds.details || null };
 }
+
+// A line typed into overrides.js -> the line we store, or null if it does not fit this game
+function manualLine(input, teams) {
+    const [a, b] = teams;
+    if (!a || !b) return null;
+
+    const spread = input.spread ?? null;
+    if (spread !== null && !(Number.isFinite(spread) && spread >= 0)) return null;
+    const favorite = spread > 0 ? input.favorite ?? null : null;
+    if (spread > 0 && !teams.includes(favorite)) return null;
+
+    const prices = input.moneyline;
+    const moneyline = prices && Number.isFinite(prices[a]) && Number.isFinite(prices[b])
+        ? { [a]: prices[a], [b]: prices[b] }
+        : null;
+    const line = { favorite, spread, moneyline };
+
+    // Win chances given outright are used as they are; otherwise they are worked out like ESPN's
+    let chances;
+    if (input.chance) {
+        const chance = givenChance(teams, input.chance);
+        if (!chance) return null;
+        chances = { chance, chanceFrom: 'manual' };
+    } else {
+        chances = lineChance(teams, line);
+    }
+    if (!chances) return null;
+    return { ...line, ...chances, provider: 'Manual', details: null, source: 'manual' };
+}
+
+// The parts of a line that decide the scoring
+const lineFacts = line => JSON.stringify([line.favorite, line.spread, line.moneyline, line.chance, line.chanceFrom]);
+
+// The teams a stored line was posted for
+const lineTeams = line => [line.favorite, ...Object.keys(line.chance || {})].filter(Boolean);
 
 function resultOf(event) {
     if (!event.completed) return null;
@@ -172,13 +220,12 @@ async function reconcile(storedGames, events, now) {
     for (const game of GAMES) {
         const g = games[game.id];
         const override = OVERRIDES[game.id] || {};
-        const pool = GAME_POOL[game.id];
         const teams = participants(game, games);
         const ready = Boolean(teams[0] && teams[1]);
 
         // If an earlier result was corrected, anything recorded for the old matchup no longer applies
         if (g.final && !teams.includes(g.final.winner)) g.final = null;
-        if (g.line?.favorite && !teams.includes(g.line.favorite)) g.line = null;
+        if (g.line && lineTeams(g.line).some(team => !teams.includes(team))) g.line = null;
 
         const event = findEvent(game, events, g.espnId);
         // ESPN's event only counts once it lists exactly the two teams the bracket expects
@@ -198,14 +245,10 @@ async function reconcile(storedGames, events, now) {
             const line = toLine(odds, teams);
             if (line) g.line = { ...line, source: pregame ? 'morning' : 'closing', lockedAt: nowIso };
         }
-        if (override.line && Number.isFinite(override.line.spread) && override.line.spread >= 0) {
-            const spread = override.line.spread;
-            const favorite = spread === 0 ? null : override.line.favorite ?? null;
-            const valid = spread === 0 || pool.has(favorite);
-            const applied = g.line?.source === 'manual' && g.line.favorite === favorite && g.line.spread === spread;
-            if (valid && !applied) {
-                g.line = { favorite, spread, provider: 'Manual', details: null, source: 'manual', lockedAt: nowIso };
-            }
+        if (override.line) {
+            const manual = manualLine(override.line, teams);
+            const applied = manual && g.line?.source === 'manual' && lineFacts(g.line) === lineFacts(manual);
+            if (manual && !applied) g.line = { ...manual, lockedAt: nowIso };
         }
 
         // Record the result
@@ -234,14 +277,24 @@ async function reconcile(storedGames, events, now) {
     return { games, live };
 }
 
+// "tex -18.5, tex 88.7% to win", "pick'em, even chances", "no spread, tex 88.7% to win"
+function describeLine(line) {
+    const spread = line.spread === null ? 'no spread' : line.favorite ? `${line.favorite} -${line.spread}` : "pick'em";
+    if (!line.chance) return spread;
+    const [[a, chanceA], [b, chanceB]] = Object.entries(line.chance);
+    const chance = chanceA === chanceB ? 'even chances'
+        : chanceA > chanceB ? `${a} ${chanceA}% to win`
+        : `${b} ${chanceB}% to win`;
+    return `${spread}, ${chance}`;
+}
+
 function describeChanges(before, after) {
     const changes = [];
     for (const game of GAMES) {
         const a = before[game.id];
         const b = after[game.id];
         if (JSON.stringify(a.line) !== JSON.stringify(b.line) && b.line) {
-            const label = b.line.favorite ? `${b.line.favorite} -${b.line.spread}` : "pick'em";
-            changes.push(`${game.id}: line locked at ${label} (${b.line.source})`);
+            changes.push(`${game.id}: line locked at ${describeLine(b.line)} (${b.line.source})`);
         }
         if (JSON.stringify(a.final) !== JSON.stringify(b.final) && b.final) {
             changes.push(`${game.id}: ${b.final.winner} won`);
@@ -260,6 +313,7 @@ function buildView(state, live) {
         const line = g.line ? { ...g.line, locked: true }
             : lv.odds ? { ...lv.odds, locked: false }
             : null;
+        const odds = gameOdds(teams, line, Boolean(g.final));
 
         return {
             id: game.id,
@@ -273,7 +327,9 @@ function buildView(state, live) {
             sides: game.sides,
             teams,
             line,
-            values: gameValues(teams, line, Boolean(g.final)),
+            // Each team's chance of winning (percent) and what a correct pick on it pays
+            chance: odds ? odds.chance : null,
+            values: odds ? odds.values : null,
             status: g.final ? 'final' : lv.state === 'in' || lv.state === 'post' ? 'live' : 'pre',
             detail: g.final ? 'Final' : lv.detail || null,
             scores: g.final ? g.final.scores : lv.scores || null,

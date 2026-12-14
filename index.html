@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>CFB Spread Pick'em</title>
-    <meta name="description" content="Fill out your College Football Playoff bracket. Every correct pick is worth 50 points minus the spread, so upsets pay more.">
+    <meta name="description" content="Fill out your College Football Playoff bracket. Every correct pick pays by the odds: the less likely the win, the more points it is worth.">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏈</text></svg>">
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;600;700;900&display=swap');
@@ -689,7 +689,7 @@
 
 <div class="tab-bar">
     <button class="tab-btn active" data-tab="leaderboard" onclick="switchTab('leaderboard')">Leaderboard</button>
-    <button class="tab-btn" data-tab="games" onclick="switchTab('games')">Games &amp; Lines</button>
+    <button class="tab-btn" data-tab="games" onclick="switchTab('games')">Games &amp; Odds</button>
     <button class="tab-btn" data-tab="picks" id="picksTabBtn" onclick="switchTab('picks')">Make Your Picks</button>
 </div>
 
@@ -713,7 +713,7 @@
 <!-- ═══ GAMES TAB ═══ -->
 <div class="tab-content" id="tab-games">
     <div class="submit-section">
-        <div class="form-title">Games &amp; Lines</div>
+        <div class="form-title">Games &amp; Odds</div>
         <div class="rules" id="rulesGames"></div>
     </div>
     <div class="bracket-section" id="gamesBracket"></div>
@@ -762,14 +762,14 @@
 </div>
 
 <div class="footer">
-    CFB Spread Pick&rsquo;em &middot; Lines and scores via ESPN<br>
+    CFB Spread Pick&rsquo;em &middot; Odds and scores via ESPN<br>
     For bragging rights only
 </div>
 
 <script>
 // ═══════════════════════════════════════════════════════════
 // STATE
-// The API sends everything: teams, the bracket, lines, results and the leaderboard.
+// The API sends everything: teams, the bracket, odds, results and the leaderboard.
 // The browser only keeps your own unsubmitted picks.
 // ═══════════════════════════════════════════════════════════
 
@@ -841,8 +841,12 @@ function zoneName() {
     return part ? part.value : 'your local time';
 }
 const fmtNum = n => (Number.isInteger(n) ? String(n) : n.toFixed(1));
-// "an 8-point", "an 11.5-point", "an 18.5-point"; "a" for every other spread
-const article = n => (/^(8|11|18)/.test(fmtNum(n)) ? 'an' : 'a');
+// A win chance in whole percent, never rounded all the way to 0 or 100
+const fmtPct = p => (p > 99 ? '&gt;99' : p < 1 ? '&lt;1' : String(Math.round(p)));
+// "an 8%", "an 11%", "an 18%", "an 89%"; "a" for every other number
+const article = text => (/^(8|11|18)/.test(text) ? 'an' : 'a');
+// American odds the way a sportsbook writes them: "−1200", "+750"
+const fmtPrice = n => (n < 0 ? `\u2212${Math.abs(n)}` : `+${n}`);
 
 function fmtCountdown(ms) {
     const mins = Math.max(0, Math.floor(ms / 60000));
@@ -862,6 +866,43 @@ function logoImg(key) {
 // "TEX −18.5", or "Pick'em"
 function lineText(line) {
     return line.favorite === null ? "Pick'em" : `${team(line.favorite).abbr} &minus;${fmtNum(line.spread)}`;
+}
+
+// The team more likely to win a game, or null when the chances are even
+function likelier(game) {
+    const [a, b] = game.teams;
+    if (game.chance[a] === game.chance[b]) return null;
+    return game.chance[a] > game.chance[b] ? a : b;
+}
+
+// "TEX 89%", or "50/50"
+function chanceText(game) {
+    const top = likelier(game);
+    return top ? `${escapeHtml(team(top).abbr)} ${fmtPct(game.chance[top])}%` : '50/50';
+}
+
+// "TEX −18.5 · 89% to win", "Pick'em · 50/50", or "BYU 53% to win" when no spread is posted
+function oddsText(game) {
+    const { line } = game;
+    const parts = [];
+    const hasSpread = line.spread !== null && line.spread !== undefined;
+    if (hasSpread) parts.push(lineText(line));
+    const top = likelier(game);
+    if (!top) parts.push('50/50');
+    else if (hasSpread && line.favorite === top) parts.push(`${fmtPct(game.chance[top])}% to win`);
+    else parts.push(`${chanceText(game)} to win`);
+    return parts.join(' &middot; ');
+}
+
+// The exact numbers behind a game's points, shown when the odds are hovered
+function oddsDetail(game) {
+    const [a, b] = game.teams;
+    const { line } = game;
+    const source = line.chanceFrom === 'moneyline' && line.moneyline
+        ? `From the moneylines: ${team(a).abbr} ${fmtPrice(line.moneyline[a])}, ${team(b).abbr} ${fmtPrice(line.moneyline[b])}`
+        : line.chanceFrom === 'manual' ? 'Set by hand'
+        : 'No moneyline was posted, so this is estimated from the spread';
+    return `Chance of winning: ${team(a).name} ${game.chance[a]}%, ${team(b).name} ${game.chance[b]}%. ${source}.`;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -891,7 +932,7 @@ async function refresh({ quiet = false } = {}) {
 
     try {
         await fetchData();
-        status.textContent = DATA.stale ? 'ESPN is not responding right now. Showing the last saved lines and results.' : '';
+        status.textContent = DATA.stale ? 'ESPN is not responding right now. Showing the last saved odds and results.' : '';
         $('lastUpdated').textContent = `Last updated: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`;
     } catch (err) {
         console.error('Refresh failed:', err);
@@ -904,7 +945,7 @@ async function refresh({ quiet = false } = {}) {
 }
 
 // Keep the page current without polling for no reason: every 30 seconds while a game is on,
-// otherwise just once at the next moment something changes (a line locking or a kickoff).
+// otherwise just once at the next moment something changes (odds locking or a kickoff).
 function scheduleRefresh() {
     clearTimeout(refreshTimer);
     if (!DATA) return;
@@ -1154,22 +1195,24 @@ function gameCell(game) {
     if (game.status === 'final') sub += ' &middot; Final';
     else if (game.status === 'live') sub += ` &middot; <span style="color:#f87171">${escapeHtml(game.detail || 'Live')}</span>`;
     else sub += `<span class="extra"> &middot; ${dayFormat.format(new Date(game.kickoff))}</span>`;
-    if (game.line) sub += `<span class="extra"> &middot; ${lineText(game.line)}</span>`;
+    if (game.line && game.chance) sub += `<span class="extra"> &middot; ${chanceText(game)}</span>`;
 
     return `<div class="matchup">${side(a)} <span class="lost">vs</span> ${side(b)}</div><div class="sub">${sub}</div>`;
 }
 
 function renderRules() {
-    // Use a real first-round line for the example: the biggest spread on the board
+    // Use a real game for the example: the most lopsided odds on the board
+    const lopsided = g => Math.max(...Object.values(g.chance));
     const example = DATA.games
-        .filter(g => g.line && g.line.favorite && g.values)
-        .sort((x, y) => y.line.spread - x.line.spread)[0];
+        .filter(g => g.line && g.chance && g.values && likelier(g))
+        .sort((x, y) => lopsided(y) - lopsided(x))[0];
 
-    let sample = 'A 20.5-point favorite pays <span class="gold">29.5</span>; the underdog pays <span class="gold">70.5</span>.';
+    let sample = 'A team with a 90% chance pays <span class="gold">28</span>; its underdog pays <span class="gold">250</span>.';
     if (example) {
-        const fav = example.line.favorite;
+        const fav = likelier(example);
         const dog = example.teams.find(t => t !== fav);
-        sample = `${escapeHtml(team(fav).name)} is ${article(example.line.spread)} ${fmtNum(example.line.spread)}-point favorite, so picking ${escapeHtml(team(fav).name)} pays `
+        const pct = fmtPct(example.chance[fav]);
+        sample = `${escapeHtml(team(fav).name)} has ${article(pct)} ${pct}% chance to beat ${escapeHtml(team(dog).name)}, so picking ${escapeHtml(team(fav).name)} pays `
             + `<span class="gold">${fmtNum(example.values[fav])}</span> and picking ${escapeHtml(team(dog).name)} pays `
             + `<span class="gold">${fmtNum(example.values[dog])}</span>.`;
     }
@@ -1178,10 +1221,10 @@ function renderRules() {
     const lockAt = DATA.games[0] && DATA.games[0].lineLockAt;
     const lockTime = lockAt ? timeFormat.format(new Date(lockAt)) : `${DATA.lineLockHourEt} AM ET`;
 
-    const html = `<strong>Scoring:</strong> every correct pick is worth <span class="gold">${DATA.basePoints} minus the spread</span>. `
-        + `Favorites pay less, upsets pay more. ${sample} `
-        + `Each line locks at <strong>${escapeHtml(lockTime)} the morning of the game</strong>; until then the numbers shown can move. `
-        + `Later rounds get their lines once the matchups are set. Game times are shown in ${escapeHtml(zoneName())}.`;
+    const html = `<strong>Scoring:</strong> every correct pick is worth <span class="gold">${fmtNum(DATA.basePoints / 2)} &divide; that team&rsquo;s chance of winning</span>, in whole points. `
+        + `A 50/50 game pays ${DATA.basePoints} either way; favorites pay less and upsets pay more. ${sample} `
+        + `Chances come from the betting odds (shown rounded) and lock at <strong>${escapeHtml(lockTime)} the morning of the game</strong>; until then the numbers shown can move. `
+        + `Every round is scored the same way, and later rounds get their odds once the matchups are set. Game times are shown in ${escapeHtml(zoneName())}.`;
 
     $('rulesGames').innerHTML = html;
     $('rulesPicks').innerHTML = html;
@@ -1190,7 +1233,7 @@ function renderRules() {
 // One game card. mode: 'pick' (clickable), 'view' (someone's bracket, graded), 'actual' (the real bracket)
 function matchHtml(game, { mode, picks, results }, style) {
     const options = optionsFor(game, picks);
-    // Lines, values and scores only apply when the card shows the matchup that is really being played
+    // Odds, values and scores only apply when the card shows the matchup that is really being played
     const real = Boolean(game.teams[0] && game.teams[1]) && options.every(o => game.teams.includes(o));
     const picked = picks[game.id];
     const result = results ? results[game.id] : null;
@@ -1256,15 +1299,16 @@ function matchFoot(game, { mode, real, picked }) {
         return `Winner: ${escapeHtml(team(game.winner).name)}`;
     }
     if (!real) {
-        return mode === 'pick' ? 'Line posts once this matchup is set' : `${escapeHtml(game.venue)} &middot; ${escapeHtml(game.city)}`;
+        return mode === 'pick' ? 'Odds post once this matchup is set' : `${escapeHtml(game.venue)} &middot; ${escapeHtml(game.city)}`;
     }
-    if (!game.line) {
-        return game.winner ? "No line was posted: scored as a pick'em" : 'Line not posted yet';
+    if (!game.line || !game.chance) {
+        return game.winner ? 'No odds were posted: scored as a coin flip' : 'Odds not posted yet';
     }
+    const odds = `<span title="${escapeHtml(oddsDetail(game))}">${oddsText(game)}</span>`;
     if (game.line.locked) {
-        return `<span class="locked">&#128274; Locked: ${lineText(game.line)}</span>`;
+        return `<span class="locked">&#128274; Locked: ${odds}</span>`;
     }
-    return `${lineText(game.line)} now &middot; locks ${fmtShortWhen(game.lineLockAt)}`;
+    return `${odds} &middot; locks ${fmtShortWhen(game.lineLockAt)}`;
 }
 
 function bracketHtml(ctx) {

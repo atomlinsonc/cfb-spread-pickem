@@ -30,7 +30,7 @@ export function createMockEspn() {
             completed: false,
             detail: null,
             scores: {},
-            line: null,                 // { favorite: teamKey | null, spread }
+            line: null,                 // { favorite: teamKey | null, spread | null, moneyline: { teamKey: price } | null }
             tv: game.tv.split('/')
         };
     }
@@ -41,7 +41,8 @@ export function createMockEspn() {
         requests: [],
 
         setTeams(id, home, away) { Object.assign(world[id], { home, away }); },
-        setLine(id, favorite, spread) { world[id].line = { favorite, spread }; },
+        // spread null = no spread posted; moneyline is optional: { tex: -1200, bois: 750 }
+        setLine(id, favorite, spread, moneyline = null) { world[id].line = { favorite, spread, moneyline }; },
         clearLine(id) { world[id].line = null; },
         kickoff(id, scores = {}, detail = '1st Quarter') {
             Object.assign(world[id], { state: 'in', scores, detail });
@@ -88,21 +89,34 @@ export function createMockEspn() {
     // ESPN's odds entry; home-team lines are negative when the home team is favored
     function oddsEntry(ev, forSummary) {
         if (!ev.line || !ev.home || !ev.away) return null;
-        const { favorite, spread } = ev.line;
-        const homeLine = spread === 0 || !favorite ? 0 : favorite === ev.home ? -spread : spread;
+        const { favorite, spread, moneyline } = ev.line;
+        const hasSpread = spread !== null && spread !== undefined;
+        const homeLine = !hasSpread || spread === 0 || !favorite ? 0 : favorite === ev.home ? -spread : spread;
         const ref = key => (forSummary ? { teamId: TEAMS[key].espnId } : { team: { id: TEAMS[key].espnId } });
-        return {
+        const entry = {
             provider: { id: '100', name: 'DraftKings', priority: 1 },
-            details: homeLine === 0 ? 'EVEN' : `${TEAMS[favorite].abbr} -${spread}`,
             overUnder: 51.5,
-            spread: homeLine,
             homeTeamOdds: { favorite: homeLine < 0, underdog: homeLine > 0, ...ref(ev.home) },
-            awayTeamOdds: { favorite: homeLine > 0, underdog: homeLine < 0, ...ref(ev.away) },
-            pointSpread: {
+            awayTeamOdds: { favorite: homeLine > 0, underdog: homeLine < 0, ...ref(ev.away) }
+        };
+        if (hasSpread) {
+            entry.details = homeLine === 0 ? 'EVEN' : `${TEAMS[favorite].abbr} -${spread}`;
+            entry.spread = homeLine;
+            entry.pointSpread = {
                 home: { close: { line: homeLine === 0 ? 'EVEN' : signed(homeLine), odds: '-110' } },
                 away: { close: { line: homeLine === 0 ? 'EVEN' : signed(-homeLine), odds: '-110' } }
+            };
+        }
+        if (moneyline) {
+            // "close" is the current price; "open" is where it started, which the site must not use
+            const side = key => ({ close: { odds: signed(moneyline[key]) }, open: { odds: signed(-moneyline[key]) } });
+            entry.moneyline = { home: side(ev.home), away: side(ev.away) };
+            if (forSummary) {
+                entry.homeTeamOdds.moneyLine = moneyline[ev.home];
+                entry.awayTeamOdds.moneyLine = moneyline[ev.away];
             }
-        };
+        }
+        return entry;
     }
 
     function statusType(ev) {

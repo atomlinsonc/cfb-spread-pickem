@@ -1,4 +1,4 @@
-// ESPN's public scoreboard: the source for matchups, kickoff times, betting lines and final scores.
+// ESPN's public scoreboard: the source for matchups, kickoff times, betting odds and final scores.
 
 import { GAMES, TEAM_BY_ESPN_ID } from './config.js';
 import { runtime } from './runtime.js';
@@ -7,6 +7,7 @@ const BASE = 'https://site.api.espn.com/apis/site/v2/sports/football/college-foo
 const TIMEOUT_MS = 7000;
 const FBS_GROUP = 80;
 const MAX_BELIEVABLE_SPREAD = 70;
+const MAX_BELIEVABLE_MONEYLINE = 100000;
 
 const ROUND_BY_EVENT_ID = Object.fromEntries(GAMES.map(g => [g.espnId, g.round]));
 
@@ -40,8 +41,25 @@ function parseLineValue(value) {
     return Number.isFinite(n) ? n : null;
 }
 
-// Reduce ESPN's odds list to { favoriteEspnId, spread, provider, details }.
-// spread is always positive; favoriteEspnId is null for a pick'em.
+// "-1200" / "+750" / "EVEN" / 750 -> American odds as a number, or null when it is not a price
+function parseMoneyline(value) {
+    let price = null;
+    if (typeof value === 'number') price = value;
+    else if (typeof value === 'string') {
+        const text = value.trim();
+        if (/^(even|ev)$/i.test(text)) price = 100;
+        else if (/^[+-]?\d+(\.\d+)?$/.test(text)) price = Number(text);
+    }
+    if (price === null || !Number.isFinite(price)) return null;
+    // American odds are never between -100 and +100
+    const size = Math.abs(price);
+    return size >= 100 && size <= MAX_BELIEVABLE_MONEYLINE ? price : null;
+}
+
+// Reduce ESPN's odds list to { favoriteEspnId, spread, moneylines, provider, details }.
+// spread is always positive; favoriteEspnId is null for a pick'em. moneylines holds both teams' prices
+// keyed by ESPN team id, or is null unless both are posted. An entry with moneylines but no spread
+// still counts: spread is then null.
 export function parseOdds(list, fallbackHomeId, fallbackAwayId) {
     for (const odds of Array.isArray(list) ? list : []) {
         if (!odds) continue;
@@ -61,14 +79,22 @@ export function parseOdds(list, fallbackHomeId, fallbackAwayId) {
             else if (odds.homeTeamOdds?.favorite === true) homeLine = -size;
             else if (odds.awayTeamOdds?.favorite === true) homeLine = size;
         }
-        if (homeLine === null) continue;
+        if (homeLine !== null && Math.abs(homeLine) > MAX_BELIEVABLE_SPREAD) continue;
 
-        const spread = Math.abs(homeLine);
-        if (spread > MAX_BELIEVABLE_SPREAD) continue;
+        // The scoreboard lists prices as text; the game summary also has them as numbers
+        const price = side => parseMoneyline(odds.moneyline?.[side]?.close?.odds)
+            ?? parseMoneyline(odds[`${side}TeamOdds`]?.moneyLine);
+        const homePrice = price('home');
+        const awayPrice = price('away');
+        const moneylines = homePrice !== null && awayPrice !== null && homeId !== awayId
+            ? { [homeId]: homePrice, [awayId]: awayPrice }
+            : null;
+        if (homeLine === null && !moneylines) continue;
 
         return {
-            favoriteEspnId: homeLine < 0 ? homeId : homeLine > 0 ? awayId : null,
-            spread,
+            favoriteEspnId: homeLine === null || homeLine === 0 ? null : homeLine < 0 ? homeId : awayId,
+            spread: homeLine === null ? null : Math.abs(homeLine),
+            moneylines,
             provider: odds.provider?.name || null,
             details: odds.details || null
         };
@@ -128,7 +154,7 @@ export async function fetchScoreboard(dateKey) {
     return (json.events || []).map(normalizeEvent).filter(Boolean);
 }
 
-// The pregame closing line for one game. The scoreboard drops odds once a game kicks off;
+// The pregame closing odds for one game. The scoreboard drops odds once a game kicks off;
 // the game summary keeps them, which covers a morning pull that never ran.
 export async function fetchClosingOdds(espnId) {
     const json = await getJson(`${BASE}/summary?event=${espnId}`);

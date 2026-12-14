@@ -3,11 +3,12 @@
 
 export const SEASON_LABEL = '2026-27';
 
-// A correct pick is worth BASE_POINTS minus the spread:
-// Texas -18.5 pays 31.5 for Texas and 68.5 for Boise State.
+// What a correct pick pays in a 50/50 game. Every other pick is scaled by the team's chance of winning:
+// points = BASE_POINTS / 2 / chance, so an 88.7% favorite pays 28 and its 11.3% underdog pays 221.
+// Every round is scored the same way. The details are in scoring.js.
 export const BASE_POINTS = 50;
 
-// Each game's line is frozen at this hour (Eastern) on the day it is played.
+// Each game's odds are frozen at this hour (Eastern) on the day it is played.
 // vercel.json schedules the pull for the matching UTC hour.
 export const LINE_LOCK_HOUR_ET = 9;
 
